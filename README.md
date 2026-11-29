@@ -114,7 +114,7 @@ services:
 
 ### 测试过的配置
 
-i9-12900K，96 GB DDR5-4800，RTX 5000 Ada Laptop（16 GB，PCIe 3.0 x8），ZimaOS。UD-IQ4_XS、262144 上下文：生成约每秒 40～59 个 token（含推测解码），读提示约每秒 577 个 token。
+i9-12900K，96 GB DDR5-4800，RTX 5000 Ada Laptop（16 GB，PCIe 3.0 x8），ZimaOS。UD-Q4_K_XL（thorough 调优）、262144 上下文：生成约每秒 39～57 个 token（含推测解码，随内容变化），读提示约每秒 470～490 个 token。
 
 ### 自己编译
 
@@ -209,7 +209,7 @@ On a 96 GB machine the fork's setup may place the n-gram (PLE) table (~27 GiB) i
 
 ### Tested on
 
-i9-12900K, 96 GB DDR5-4800, RTX 5000 Ada Laptop (16 GB, PCIe 3.0 x8), ZimaOS. UD-IQ4_XS at 262,144 context: about 40–59 tokens/s generation (with speculative decoding), about 577 tokens/s prompt reading.
+i9-12900K, 96 GB DDR5-4800, RTX 5000 Ada Laptop (16 GB, PCIe 3.0 x8), ZimaOS. UD-Q4_K_XL (thorough tuning) at 262,144 context: about 39–57 tokens/s generation (with speculative decoding; varies with the content), about 470–490 tokens/s prompt reading.
 
 ### Build it yourself
 
