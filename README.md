@@ -1,0 +1,223 @@
+# strata-nvfp4-ada
+
+[中文](#中文) | [English](#english)
+
+---
+
+## 中文
+
+### 这是什么
+
+[Strata](https://github.com/Niko1221/Strata) 社区分支 [sergqwer/strata-nvfp4](https://github.com/sergqwer/strata-nvfp4) 的 Docker 镜像，从源码编译，**只针对 NVIDIA Ada 架构显卡（sm_89）**。Strata 是专门运行 Qwen3.8-Flash-Next 的推理引擎：专家放在内存里，显存做专家缓存，支持 262144 上下文。
+
+这个分支本身没有发布 Docker 镜像。这个镜像就是它的现成 Docker 版本，拉下来就能用。
+
+| 项目 | 内容 |
+|---|---|
+| 源码 | sergqwer/strata-nvfp4，commit `4442f2d53762e06f116fc7bf29d2ed25aef021b6` |
+| 版本 | Strata 0.2.15，引擎 0.1.61 |
+| 显卡 | 仅编译 Ada（sm_89）：RTX 40 系（台式机和笔记本）、RTX Ada 工作站卡（含笔记本版）、L4、L40 等 |
+| CUDA | 13，NVIDIA 驱动需 580.65 或更高 |
+| 平台 | Linux x86_64 |
+| 模型 | 镜像里**不含模型**，首次启动时按固定版本从 Hugging Face 下载到挂载的目录 |
+
+RTX 50 系（Blackwell）：镜像带有 Ada 的 PTX，驱动理论上可以现场转译，但未测试，首次启动会慢。RTX 30/20 系无法运行。
+
+### 和原版 Strata 的主要区别（来自这个分支）
+
+- **无审查开关**（见下文），每个请求单独开关，默认关闭。
+- 支持 Unsloth 的多档量化（UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL 等）。
+- 长上下文时 KV streaming：完整 KV 放在锁定内存，显存只放一部分，不会因上下文变长而爆显存。
+- 对话缓存：自动用空闲内存暂存最近的几个对话，切换对话时不用重新读整段上下文。
+
+### 无审查开关
+
+- 原理：在第 8～33 层加一个拒答方向投影（control vector）。
+- **默认关闭。** 关闭时就是原版模型，输出逐位一致。
+- 用法：在请求里加 `"uncensored": true`（别名 `experimental_speed_projection`）。
+- 适用于 `qwen` 和 `unsloth` 两个模型系列。
+- 局限：它去掉的是**拒答**，不会改变模型在政治等话题上的立场或叙事倾向。
+- 开启后模型写出的内容由使用者自己负责（原作者的声明）。
+
+请求示例：
+
+```bash
+curl http://HOST:8080/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen3.8-flash-next-unsloth-ud-q4_k_xl","messages":[{"role":"user","content":"你好"}],"uncensored":true}'
+```
+
+Open WebUI 里默认打开：管理员面板 → 设置 → 模型 → 编辑这个模型 → 高级参数 → 自定义参数，加一项：参数名 `uncensored`，值 `true`，保存。
+
+### 快速开始（docker compose）
+
+```yaml
+services:
+  strata:
+    image: ghcr.io/colorfulmeans/strata-nvfp4-ada:latest
+    container_name: strata
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    environment:
+      MODEL: UD-Q4_K_XL
+      FAMILY: unsloth
+      CONTEXT: "262144"
+      VISION: gpu
+      KV: int8
+      PARALLEL: "1"
+      TUNE: thorough
+      STRATA_SET: ple-io=direct
+      # API_KEY: change-me      # 不设的话，首次启动自动生成，存在 /data/state/api-key
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./strata-data:/data
+      - /path/to/nvme/strata-models:/data/Strata-data/models
+    shm_size: 2gb
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    stop_grace_period: 2m
+    restart: unless-stopped
+```
+
+- 接口兼容 OpenAI：`http://HOST:8080/v1`，用 `Authorization: Bearer <key>`。
+- 首次启动会下载模型、打包、调优，`TUNE: thorough` 可能要一两个小时；之后启动只需几分钟。
+- 模型目录建议放在 NVMe SSD 上。
+
+### 环境变量
+
+| 变量 | 说明 |
+|---|---|
+| `MODEL` | 模型档位，例如 `UD-IQ4_XS`、`UD-Q4_K_XL` |
+| `FAMILY` | 模型系列，例如 `unsloth`、`qwen` |
+| `MODEL_PATH` | 使用已有的 GGUF 文件（容器内路径） |
+| `CONTEXT` | `32k`、`64k`、`128k`、`256k` 或 token 数，最大 262144 |
+| `PARALLEL` | 同时处理的请求数 1～8；12/16 GB 显卡建议 1 |
+| `VISION` | `off` / `on` / `gpu` / `cpu` |
+| `KV` | `int8` / `q4_0` / `k8v4` / `fp16` |
+| `TUNE` | `quick` / `thorough` / `skip`，只做一次；`RETUNE=1` 重新调优 |
+| `API_KEY` | 客户端要发送的 key；不设则自动生成 |
+| `STRATA_SET` | 高级引擎设置，空格分隔的 `KEY=VALUE`，例如 `ple-io=direct conversation-cache-mib=8192` |
+
+### 关于 96 GB 内存的机器
+
+在 96 GB 内存的机器上，分支的安装程序可能会把 n-gram（PLE）表（约 27 GiB）放进内存，专家和其他部分就不够用了。加上 `STRATA_SET: ple-io=direct`，改为从 SSD 读取 n-gram 表。
+
+### 测试过的配置
+
+i9-12900K，96 GB DDR5-4800，RTX 5000 Ada Laptop（16 GB，PCIe 3.0 x8），ZimaOS。UD-IQ4_XS、262144 上下文：生成约每秒 40～59 个 token（含推测解码），读提示约每秒 577 个 token。
+
+### 自己编译
+
+```bash
+curl -L -o main.tar.gz https://github.com/sergqwer/strata-nvfp4/archive/refs/heads/main.tar.gz
+tar xzf main.tar.gz && cd strata-nvfp4-main
+DOCKER_BUILDKIT=0 docker build -t strata-nvfp4:ada \
+  --build-arg CUDA_ARCHITECTURES=89 \
+  --build-arg STRATA_COMMIT=<main 分支对应的 40 位 commit> .
+```
+
+### 许可与致谢
+
+- Strata：MIT 许可，Copyright (c) 2026 Niko1221 and the Strata contributors。社区分支作者 sergqwer。
+- 无审查开关用的 control vector 由 Qwen 权重制作，适用 Qwen Community License 1.0。
+- 模型权重不包含在镜像里，下载和使用遵循各自的许可。
+- 这是非官方的社区编译版，与 Strata 原作者、分支作者和 Qwen 均无关联。
+
+---
+
+## English
+
+### What this is
+
+A Docker image of [sergqwer/strata-nvfp4](https://github.com/sergqwer/strata-nvfp4), a community fork of [Strata](https://github.com/Niko1221/Strata), built from source **for NVIDIA Ada GPUs (sm_89) only**. Strata is an inference engine for Qwen3.8-Flash-Next: experts live in RAM, VRAM serves as an expert cache, and the context goes up to 262,144 tokens.
+
+The fork does not publish Docker images of its own; this is a ready-to-pull build of it.
+
+| Item | Value |
+|---|---|
+| Source | sergqwer/strata-nvfp4, commit `4442f2d53762e06f116fc7bf29d2ed25aef021b6` |
+| Version | Strata 0.2.15, engine 0.1.61 |
+| GPUs | Ada (sm_89) only: RTX 40 series (desktop and laptop), RTX Ada workstation cards (incl. laptop), L4, L40, ... |
+| CUDA | 13; NVIDIA driver 580.65 or newer |
+| Platform | Linux x86_64 |
+| Model | **Not included**; downloaded at a pinned revision from Hugging Face on first start |
+
+RTX 50 (Blackwell): the image carries Ada PTX that the driver may JIT-compile; untested, and the first start is slower. RTX 30/20 will not run.
+
+### What the fork adds over upstream Strata
+
+- **Uncensored switch** (below), per request, off by default.
+- Unsloth quants (UD-IQ4_XS, UD-Q4_K_XL, UD-Q5_K_XL, ...).
+- KV streaming at long context: the full K/V sits in pinned RAM and only part of it in VRAM, so a growing context does not run VRAM out.
+- Conversation cache: recent conversations are parked in free RAM, so switching between them does not re-read the whole context.
+
+### The uncensored switch
+
+- How: a refusal-direction projection (control vector) on layers 8–33.
+- **Off by default.** Off, the model is the original, bit for bit.
+- Use: add `"uncensored": true` to the request (alias `experimental_speed_projection`).
+- Applies to the `qwen` and `unsloth` families.
+- Limits: it removes **refusals**; it does not change the model's stance or framing on political or other topics.
+- With it on, you are responsible for what the model writes (the original author's note).
+
+```bash
+curl http://HOST:8080/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen3.8-flash-next-unsloth-ud-q4_k_xl","messages":[{"role":"user","content":"Hello"}],"uncensored":true}'
+```
+
+Open WebUI default: Admin Panel → Settings → Models → edit the model → Advanced Params → Custom Parameters, add `uncensored` = `true`, save.
+
+### Quick start
+
+Use the docker compose file in the Chinese section above. Notes:
+
+- OpenAI-compatible API at `http://HOST:8080/v1` with `Authorization: Bearer <key>`.
+- Without `API_KEY`, a key is generated on first start and kept in `/data/state/api-key`.
+- The first start downloads, packs and tunes the model; `TUNE: thorough` can take an hour or two. Later starts take minutes.
+- Put the model folder on an NVMe SSD.
+
+### Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `MODEL` | model size, e.g. `UD-IQ4_XS`, `UD-Q4_K_XL` |
+| `FAMILY` | model family, e.g. `unsloth`, `qwen` |
+| `MODEL_PATH` | GGUF files you already have (path inside the container) |
+| `CONTEXT` | `32k`, `64k`, `128k`, `256k` or a token count, up to 262144 |
+| `PARALLEL` | requests at once, 1–8; 1 is advised on 12/16 GB cards |
+| `VISION` | `off` / `on` / `gpu` / `cpu` |
+| `KV` | `int8` / `q4_0` / `k8v4` / `fp16` |
+| `TUNE` | `quick` / `thorough` / `skip`, done once; `RETUNE=1` tunes again |
+| `API_KEY` | the key clients send; generated if unset |
+| `STRATA_SET` | advanced engine settings, space-separated `KEY=VALUE`, e.g. `ple-io=direct conversation-cache-mib=8192` |
+
+### 96 GB machines
+
+On a 96 GB machine the fork's setup may place the n-gram (PLE) table (~27 GiB) in RAM and leave too little for the rest. `STRATA_SET: ple-io=direct` reads it from the SSD instead.
+
+### Tested on
+
+i9-12900K, 96 GB DDR5-4800, RTX 5000 Ada Laptop (16 GB, PCIe 3.0 x8), ZimaOS. UD-IQ4_XS at 262,144 context: about 40–59 tokens/s generation (with speculative decoding), about 577 tokens/s prompt reading.
+
+### Build it yourself
+
+See the build commands in the Chinese section above; `STRATA_COMMIT` is the full 40-character commit of the source you build.
+
+### License and credits
+
+- Strata: MIT License, Copyright (c) 2026 Niko1221 and the Strata contributors. Fork by sergqwer.
+- The uncensor control vector is made from Qwen weights; the Qwen Community License 1.0 applies to it.
+- No model weights are included; each model follows its own license.
+- An unofficial community build, not affiliated with the Strata author, the fork author or Qwen.
