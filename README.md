@@ -65,6 +65,13 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+    # 显式挂载显卡设备节点，防止宿主机 daemon-reload 后容器丢失 GPU（见下文“看图突然变慢”）
+    devices:
+      - /dev/nvidia0:/dev/nvidia0
+      - /dev/nvidiactl:/dev/nvidiactl
+      - /dev/nvidia-uvm:/dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools
+      - /dev/nvidia-modeset:/dev/nvidia-modeset
     environment:
       MODEL: UD-Q4_K_XL
       FAMILY: unsloth
@@ -111,6 +118,22 @@ services:
 ### 关于 96 GB 内存的机器
 
 在 96 GB 内存的机器上，分支的安装程序可能会把 n-gram（PLE）表（约 27 GiB）放进内存，专家和其他部分就不够用了。加上 `STRATA_SET: ple-io=direct`，改为从 SSD 读取 n-gram 表。
+
+### 看图突然变慢、CPU 满载（容器丢失 GPU）
+
+在由 systemd 管理容器 cgroup 的系统上（例如 ZimaOS），宿主机执行一次 `systemctl daemon-reload` 就可能让容器失去 GPU 访问。这是 NVIDIA Container Toolkit 的已知问题，见官方 [Troubleshooting](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/troubleshooting.html) 中 “Containers losing access to GPUs” 一节。
+
+在 Strata 上的表现：
+
+- 已经在运行的推理进程不受影响，主模型照常回答。
+- 之后新启动的进程拿不到 GPU，例如每次看图时启动的视觉进程，会退回 CPU 运行：一张图要一分钟以上，CPU 满载。
+- 在宿主机执行 `docker exec strata nvidia-smi`，输出 `Failed to initialize NVML: Unknown Error`。
+
+解决方法：在 compose 里用 `devices:` 显式挂载显卡设备节点，即上面快速开始里那一段。这是官方列出的规避方法之一（explicitly request device nodes）。加上之后再执行 `daemon-reload`，容器也不会再失去 GPU。
+
+- 先在宿主机执行 `ls /dev/nvidia*`，确认这些节点都存在。列出不存在的节点，容器会启动失败。
+- 多张显卡时，还要加上 `/dev/nvidia1` 等。
+- 已经出现这个问题时，删除并重建容器即可恢复。
 
 ### 测试过的配置
 
@@ -206,6 +229,22 @@ Use the docker compose file in the Chinese section above. Notes:
 ### 96 GB machines
 
 On a 96 GB machine the fork's setup may place the n-gram (PLE) table (~27 GiB) in RAM and leave too little for the rest. `STRATA_SET: ple-io=direct` reads it from the SSD instead.
+
+### Image reading suddenly slow, CPU at 100% (container lost the GPU)
+
+On systems where systemd manages container cgroups (ZimaOS, for example), a single `systemctl daemon-reload` on the host can make the container lose GPU access. This is a known NVIDIA Container Toolkit issue; see "Containers losing access to GPUs" in the official [Troubleshooting](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/troubleshooting.html) page.
+
+What it looks like with Strata:
+
+- Inference processes that are already running keep working, so the main model still answers.
+- Processes started afterwards get no GPU. The vision process started for each image falls back to the CPU: one image takes over a minute and the CPU is pegged.
+- `docker exec strata nvidia-smi` on the host prints `Failed to initialize NVML: Unknown Error`.
+
+Fix: list the GPU device nodes under `devices:` in the compose file, as in the quick start above. This is one of the official workarounds (explicitly request device nodes). With it in place, `daemon-reload` no longer takes the GPU away.
+
+- Check with `ls /dev/nvidia*` on the host that these nodes exist first; a listed node that does not exist stops the container from starting.
+- With more than one GPU, add `/dev/nvidia1` and so on.
+- If it has already happened, remove and recreate the container to recover.
 
 ### Tested on
 
