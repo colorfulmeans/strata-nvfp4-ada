@@ -25,7 +25,7 @@ RTX 50 系（Blackwell）：镜像带有 Ada 的 PTX，驱动理论上可以现�
 
 ### 和原版 Strata 的主要区别（来自这个分支）
 
-- **无审查开关**（见下文），每个请求单独开关，默认关闭。
+- **无审查开关**（见下文），每个请求单独开关；默认关闭，这个镜像可以用 `UNCENSORED=on` 改成默认打开。
 - 支持 Unsloth 的多档量化（UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL 等）。
 - 长上下文时 KV streaming：完整 KV 放在锁定内存，显存只放一部分，不会因上下文变长而爆显存。
 - 对话缓存：自动用空闲内存暂存最近的几个对话，切换对话时不用重新读整段上下文。
@@ -34,7 +34,10 @@ RTX 50 系（Blackwell）：镜像带有 Ada 的 PTX，驱动理论上可以现�
 
 - 原理：在第 8～33 层加一个拒答方向投影（control vector）。
 - **默认关闭。** 关闭时就是原版模型，输出逐位一致。
-- 用法：在请求里加 `"uncensored": true`（别名 `experimental_speed_projection`）。
+- **改成默认打开：设置环境变量 `UNCENSORED: "on"`（推荐）。** 请求里没带 `uncensored` 时就是去审查状态，客户端（Open WebUI、各种 Agent）不用再加参数。请求里明确带了 `"uncensored": false` 的仍然关闭。
+  - 为什么要用环境变量：网页 About → Model settings 里的 `uncensored` 也能改默认值，但容器每次启动都会按安装配置（`/data/install/strata-<model>.json`）重新生成运行配置，安装时写进去的是 `false`，所以网页里改的值重启就丢。`UNCENSORED` 在每次启动前把值写进安装配置，重新安装（setup）时也按它来。
+  - 不设 `UNCENSORED`：和原版行为一样，默认关闭。
+- 单个请求：在请求里加 `"uncensored": true` 或 `false`（别名 `experimental_speed_projection`），优先于默认值。
 - 适用于 `qwen` 和 `unsloth` 两个模型系列。
 - 局限：它去掉的是**拒答**，不会改变模型在政治等话题上的立场或叙事倾向。
 - 开启后模型写出的内容由使用者自己负责（原作者的声明）。
@@ -48,7 +51,7 @@ curl http://HOST:8080/v1/chat/completions \
   -d '{"model":"qwen3.8-flash-next-unsloth-ud-q4_k_xl","messages":[{"role":"user","content":"你好"}],"uncensored":true}'
 ```
 
-Open WebUI 里默认打开：管理员面板 → 设置 → 模型 → 编辑这个模型 → 高级参数 → 自定义参数，加一项：参数名 `uncensored`，值 `true`，保存。
+设了 `UNCENSORED: "on"` 之后，Open WebUI 等客户端里**不需要**再加 `uncensored` 自定义参数。
 
 ### 快速开始（docker compose）
 
@@ -81,6 +84,7 @@ services:
       PARALLEL: "1"
       TUNE: thorough
       STRATA_SET: ple-io=direct
+      UNCENSORED: "on"          # 默认去审查；不要就删掉这行或写 "off"
       # API_KEY: change-me      # 不设的话，首次启动自动生成，存在 /data/state/api-key
     ports:
       - "8080:8080"
@@ -114,6 +118,7 @@ services:
 | `TUNE` | `quick` / `thorough` / `skip`，只做一次；`RETUNE=1` 重新调优 |
 | `API_KEY` | 客户端要发送的 key；不设则自动生成 |
 | `STRATA_SET` | 高级引擎设置，空格分隔的 `KEY=VALUE`，例如 `ple-io=direct conversation-cache-mib=8192` |
+| `UNCENSORED` | `on` / `off`：请求没带 `uncensored` 时默认是否去审查；不设则保持默认关闭（这个镜像加的，见上文） |
 
 ### 关于 96 GB 内存的机器
 
@@ -149,6 +154,8 @@ DOCKER_BUILDKIT=0 docker build -t strata-nvfp4:ada \
   --build-arg STRATA_COMMIT=<main 分支对应的 40 位 commit> .
 ```
 
+`UNCENSORED` 这一层在本仓库的 `Dockerfile` 里：在上面编译出的镜像（按 digest 固定）上加 `uncensored-entry.sh`，并让 setup.py 的默认答案跟随 `UNCENSORED`。推到 `main` 后由 GitHub Actions（`.github/workflows/build.yml`）构建并推送 `latest`。
+
 ### 许可与致谢
 
 - Strata：MIT 许可，Copyright (c) 2026 Niko1221 and the Strata contributors。社区分支作者 sergqwer。
@@ -179,7 +186,7 @@ RTX 50 (Blackwell): the image carries Ada PTX that the driver may JIT-compile; u
 
 ### What the fork adds over upstream Strata
 
-- **Uncensored switch** (below), per request, off by default.
+- **Uncensored switch** (below), per request; off by default, and this image can make it on by default with `UNCENSORED=on`.
 - Unsloth quants (UD-IQ4_XS, UD-Q4_K_XL, UD-Q5_K_XL, ...).
 - KV streaming at long context: the full K/V sits in pinned RAM and only part of it in VRAM, so a growing context does not run VRAM out.
 - Conversation cache: recent conversations are parked in free RAM, so switching between them does not re-read the whole context.
@@ -188,7 +195,10 @@ RTX 50 (Blackwell): the image carries Ada PTX that the driver may JIT-compile; u
 
 - How: a refusal-direction projection (control vector) on layers 8–33.
 - **Off by default.** Off, the model is the original, bit for bit.
-- Use: add `"uncensored": true` to the request (alias `experimental_speed_projection`).
+- **On by default: set `UNCENSORED: "on"` (recommended).** Requests that do not send `uncensored` are then uncensored, so clients (Open WebUI, agents) need no extra parameter. A request that sends `"uncensored": false` is still off.
+  - Why an environment variable: About → Model settings in the web page can change the default too, but every start the container builds the run config from the installed config (`/data/install/strata-<model>.json`), where setup wrote `false`, so the page's value is lost on the next start. `UNCENSORED` writes the value into the installed config before each start, and setup follows it when it installs again.
+  - `UNCENSORED` unset: the original behaviour, off by default.
+- Per request: add `"uncensored": true` or `false` (alias `experimental_speed_projection`); it wins over the default.
 - Applies to the `qwen` and `unsloth` families.
 - Limits: it removes **refusals**; it does not change the model's stance or framing on political or other topics.
 - With it on, you are responsible for what the model writes (the original author's note).
@@ -200,7 +210,7 @@ curl http://HOST:8080/v1/chat/completions \
   -d '{"model":"qwen3.8-flash-next-unsloth-ud-q4_k_xl","messages":[{"role":"user","content":"Hello"}],"uncensored":true}'
 ```
 
-Open WebUI default: Admin Panel → Settings → Models → edit the model → Advanced Params → Custom Parameters, add `uncensored` = `true`, save.
+With `UNCENSORED: "on"`, Open WebUI and other clients do **not** need an `uncensored` custom parameter.
 
 ### Quick start
 
@@ -225,6 +235,7 @@ Use the docker compose file in the Chinese section above. Notes:
 | `TUNE` | `quick` / `thorough` / `skip`, done once; `RETUNE=1` tunes again |
 | `API_KEY` | the key clients send; generated if unset |
 | `STRATA_SET` | advanced engine settings, space-separated `KEY=VALUE`, e.g. `ple-io=direct conversation-cache-mib=8192` |
+| `UNCENSORED` | `on` / `off`: the uncensored default for requests that do not send `uncensored`; unset keeps it off (added by this image, see above) |
 
 ### 96 GB machines
 
@@ -253,6 +264,8 @@ i9-12900K, 96 GB DDR5-4800, RTX 5000 Ada Laptop (16 GB, PCIe 3.0 x8), ZimaOS. UD
 ### Build it yourself
 
 See the build commands in the Chinese section above; `STRATA_COMMIT` is the full 40-character commit of the source you build.
+
+The `UNCENSORED` layer is this repository's `Dockerfile`: on top of that build (pinned by digest) it adds `uncensored-entry.sh` and makes setup.py's default answer follow `UNCENSORED`. A push to `main` builds and pushes `latest` with GitHub Actions (`.github/workflows/build.yml`).
 
 ### License and credits
 
