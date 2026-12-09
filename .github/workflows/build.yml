@@ -6,6 +6,7 @@ on:
     paths:
       - Dockerfile
       - uncensored-entry.sh
+      - drafting-env.sh
       - .github/workflows/build.yml
   workflow_dispatch:
 
@@ -36,4 +37,4 @@ jobs:
           push: true
           tags: |
             ghcr.io/colorfulmeans/strata-nvfp4-ada:latest
-            ghcr.io/colorfulmeans/strata-nvfp4-ada:0.2.15-uncensored-env
+            ghcr.io/colorfulmeans/strata-nvfp4-ada:0.2.15-drafting-env

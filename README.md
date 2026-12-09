@@ -119,6 +119,16 @@ services:
 | `API_KEY` | 客户端要发送的 key；不设则自动生成 |
 | `STRATA_SET` | 高级引擎设置，空格分隔的 `KEY=VALUE`，例如 `ple-io=direct conversation-cache-mib=8192` |
 | `UNCENSORED` | `on` / `off`：请求没带 `uncensored` 时默认是否去审查；不设则保持默认关闭（这个镜像加的，见上文） |
+| `DRAFTING` | `auto` / `mtp` / `dflash2` / `off`：草稿模型；不设就是 `auto`（推荐）。这个镜像加的，见下文 |
+
+### 草稿模型（DRAFTING）
+
+Strata 用草稿模型加快出字，有两种：模型自带的 MTP 层，和单独的 DFlash2 草稿模型。
+
+- **不设或 `auto`（推荐）**：Strata 自己选。对 Qwen3.8-Flash-Next，只要 MTP 层在磁盘上，Auto 会用这个分支的新版 MTP（`--mtp-head proxy --mtp-cum auto`，一轮最多 8 个字）。实测 RTX 5000 Ada 16 GB 笔记本卡上约 54 tok/s，DFlash2 是 47 tok/s。
+- **`mtp` / `dflash2` / `off`**：指定一种。注意 `mtp` 是普通 MTP，新版 MTP 只在 `auto` 下启用，所以长期设置请用 `auto`；`mtp` 和 `dflash2` 适合临时对比测试。
+- 为什么要用环境变量：原版容器的启动脚本没有这个设置。只要有一次启动用了 `--drafting`（手动指定，或 `PARALLEL` 大于 1 时），这个选择就会写进预设（`/data/config/strata/launch-presets/<预设>.json` 和 `/data/state/strata/launch/` 里的文件），之后每次启动都沿用，删掉设置也回不去。这个镜像每次启动都把 `DRAFTING` 的值（不设就是 `auto`）传进去，所以以 YAML 为准：测试完删掉这一行，下次启动就回到 Auto。
+- 新安装：安装程序只下载它选中的草稿模型，对 Flash-Next 是 DFlash2，不下载 MTP 层，Auto 也就用不上新版 MTP。所以 `auto` 且 `/data/Strata-data/mtp` 里还没有 MTP 层时，这个镜像在**这一次**启动改用 MTP，把 MTP 层下载下来（只下载一次，日志里有一行 `[drafting]` 说明）。之后的启动都是 Auto，用新版 MTP。
 
 ### 关于 96 GB 内存的机器
 
@@ -154,7 +164,7 @@ DOCKER_BUILDKIT=0 docker build -t strata-nvfp4:ada \
   --build-arg STRATA_COMMIT=<main 分支对应的 40 位 commit> .
 ```
 
-`UNCENSORED` 这一层在本仓库的 `Dockerfile` 里：在上面编译出的镜像（按 digest 固定）上加 `uncensored-entry.sh`，并让 setup.py 的默认答案跟随 `UNCENSORED`。推到 `main` 后由 GitHub Actions（`.github/workflows/build.yml`）构建并推送 `latest`。
+`UNCENSORED` 这一层在本仓库的 `Dockerfile` 里：在上面编译出的镜像（按 digest 固定）上加 `uncensored-entry.sh`，并让 setup.py 的默认答案跟随 `UNCENSORED`；`DRAFTING` 这一层是 `drafting-env.sh`，在原版启动脚本的 `KV` 那一行后面加载。推到 `main` 后由 GitHub Actions（`.github/workflows/build.yml`）构建并推送 `latest`。
 
 ### 许可与致谢
 
@@ -236,6 +246,16 @@ Use the docker compose file in the Chinese section above. Notes:
 | `API_KEY` | the key clients send; generated if unset |
 | `STRATA_SET` | advanced engine settings, space-separated `KEY=VALUE`, e.g. `ple-io=direct conversation-cache-mib=8192` |
 | `UNCENSORED` | `on` / `off`: the uncensored default for requests that do not send `uncensored`; unset keeps it off (added by this image, see above) |
+| `DRAFTING` | `auto` / `mtp` / `dflash2` / `off`: the drafter; unset is `auto` (recommended). Added by this image, see below |
+
+### The drafter (DRAFTING)
+
+Strata guesses words ahead with a drafter: the model's own MTP layer, or the separate DFlash2 drafter.
+
+- **Unset or `auto` (recommended)**: Strata picks. For Qwen3.8-Flash-Next, with the MTP layer on disk Auto runs this fork's MTP with Basalt's drafting (`--mtp-head proxy --mtp-cum auto`, windows of up to 8). Measured on an RTX 5000 Ada 16 GB laptop card: about 54 tok/s, DFlash2 47 tok/s.
+- **`mtp` / `dflash2` / `off`**: one of them by name. `mtp` is the plain MTP; the MTP with Basalt's drafting runs only under `auto`, so keep `auto` for everyday use and use `mtp` / `dflash2` for comparisons.
+- Why an environment variable: the original entrypoint has no drafting setting, and a `--drafting` given once (by hand, or by a start with `PARALLEL` above 1) is saved in the preset (`/data/config/strata/launch-presets/<preset>.json` and the files in `/data/state/strata/launch/`) and kept by every later start. This image passes `DRAFTING` (Auto when unset) at every start, so the YAML decides: remove the line after a test and the next start is Auto again.
+- New volumes: setup fetches only the drafter it picks, DFlash2 for Flash-Next, not the MTP layer, so Auto never reaches the MTP. With `auto` and no MTP layer in `/data/Strata-data/mtp` yet, this image makes **that one** start use the MTP, which downloads the layer once (a `[drafting]` line in the log says so). Later starts are Auto and use the MTP with Basalt's drafting.
 
 ### 96 GB machines
 
@@ -265,7 +285,7 @@ i9-12900K, 96 GB DDR5-4800, RTX 5000 Ada Laptop (16 GB, PCIe 3.0 x8), ZimaOS. UD
 
 See the build commands in the Chinese section above; `STRATA_COMMIT` is the full 40-character commit of the source you build.
 
-The `UNCENSORED` layer is this repository's `Dockerfile`: on top of that build (pinned by digest) it adds `uncensored-entry.sh` and makes setup.py's default answer follow `UNCENSORED`. A push to `main` builds and pushes `latest` with GitHub Actions (`.github/workflows/build.yml`).
+The `UNCENSORED` layer is this repository's `Dockerfile`: on top of that build (pinned by digest) it adds `uncensored-entry.sh` and makes setup.py's default answer follow `UNCENSORED`; the `DRAFTING` layer is `drafting-env.sh`, sourced by the original entrypoint right after its `KV` line. A push to `main` builds and pushes `latest` with GitHub Actions (`.github/workflows/build.yml`).
 
 ### License and credits
 
